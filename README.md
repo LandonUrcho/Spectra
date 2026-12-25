@@ -1,6 +1,8 @@
 # Spectra
 
-Spectra is a dashboard for looking up a vendor's latest published CVEs, grouped by product. It runs on live data from CIRCL's [Vulnerability-Lookup](https://vulnerability.circl.lu) service.
+Spectra tells you which vulnerabilities to patch first. Pick the vendors you use, and it merges their latest CVEs into one queue, ordered by whether attackers are actually exploiting them and not just by how severe they look.
+
+It combines three public sources: CVE records from CIRCL's [Vulnerability-Lookup](https://vulnerability.circl.lu), CISA's [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) catalog (KEV), and FIRST's [EPSS](https://www.first.org/epss/) exploit predictions.
 
 **[Live demo](https://spectra-frontend-theta.vercel.app)** · **[API docs](https://cve-backend.vercel.app/docs)** · **[Roadmap](docs/PLAN.md)**
 
@@ -10,12 +12,25 @@ Spectra is a dashboard for looking up a vendor's latest published CVEs, grouped 
 
 I wanted to build an app that showcases the vulnerabilities in products from the biggest vendors, and I found it really interesting to break down how severe they actually are. I also wanted to practice my development skills and learn some new technologies.
 
+## The problem it solves
+
+Most tools rank vulnerabilities by CVSS, which says how bad a flaw *would* be if someone exploited it. Most high-scoring flaws never are, so a team working down a CVSS list spends time on theoretical risks while a "medium" that ransomware crews already use waits its turn. Spectra puts each CVE in a tier, and says why:
+
+| Tier | Rule |
+|---|---|
+| **P1 Act now** | Known to be exploited (in CISA KEV) |
+| **P2 Fix next** | EPSS of 10% or more, or CVSS 9.0+ with an EPSS in the top 10% |
+| **P3 Schedule** | CVSS 7.0 or higher, or an EPSS in the top 25% |
+| **P4 Can wait** | Everything else |
+
 ## What it does
 
+- **Get one patch queue for everything you run.** Watch up to 10 vendors, and the Watchlist page merges their CVEs, without duplicates, most urgent first. A share link shows the same list to a teammate without changing theirs.
+- **Filter and export.** Filter by tier, ransomware use or text; filters live in the URL. Export the result as CSV for a ticket or a spreadsheet.
 - **Look up any vendor.** Type a name (`fortinet`, `cisco`, `vmware`) and pick from the suggestions, or pick a preset. Spectra matches it to the vendor's official name in CIRCL, so `palo alto` becomes *Palo Alto Networks*.
-- **See the products with recent CVEs first.** It checks the vendor's most recently updated products and shows those with the most CVEs, each with a severity bar.
-- **Read a product's CVEs.** Each CVE shows its CVSS score and version, publish date and description. The table sorts by score or date, and descriptions expand in place. Every CVE ID links to its full record on CIRCL.
-- **Get the summary at a glance.** The page shows the number of products and CVEs, how many are critical, and the highest CVSS score.
+- **See the riskiest products first.** It checks the vendor's most recently updated products and lists those with the most urgent CVEs at the top, with a count of exploited ones.
+- **Read a product's CVEs.** Each CVE shows its priority, CVSS score, EPSS chance of exploitation, KEV status, CISA patch deadline, publish date and description. The table sorts by priority, CVSS, EPSS or date, and descriptions expand in place. Every CVE ID links to its full record on CIRCL.
+- **Get the summary at a glance.** The page shows how many CVEs need action now, next to how many are merely "critical" by CVSS.
 - **Share what you're looking at.** Every vendor and product has its own URL (`/vendors/cisco/IOS XE`), so views can be bookmarked and shared, and the back button works.
 - **See how it works.** The Methodology page explains where the data comes from, how severity is graded, and what CVSS doesn't tell you.
 - **Light or dark.** It follows your system theme, and the toggle in the top bar remembers your choice.
@@ -29,9 +44,11 @@ flowchart LR
     A -- "1. resolve vendor name" --> V["CIRCL<br/>/browse/vendors"]
     A -- "2. list recent products" --> P["CIRCL<br/>/browse/vendors/{v}/products"]
     A -- "3. fetch CVEs, 8 at a time" --> S["CIRCL<br/>/vulnerability/search/{v}/{p}"]
+    A -- "4. exploited?" --> K["CISA KEV"]
+    A -- "4. how likely?" --> E["FIRST EPSS"]
 ```
 
-A lookup goes through four steps:
+A lookup goes through five steps:
 
 1. **Resolve the vendor.** CIRCL keeps stale duplicate vendor entries, such as `palo alto` next to `palo alto networks`. The resolver prefers an exact or whole-word match and picks the most recently updated entry.
 2. **List products.** It takes the vendor's 15 most recently updated products.
@@ -40,12 +57,15 @@ A lookup goes through four steps:
    - It reads the score from the CNA's metrics, falling back to ADP metrics. It prefers CVSS 3.1, then 3.0, 4.0 and 2.0.
    - It drops records for other vendors, which CIRCL's product search sometimes returns.
    - It names products using the record's own `affected[].product` value.
+5. **Prioritize.** It looks up every CVE in KEV (one file, cached for 6 hours) and EPSS (batches of 100), then assigns a tier, a 0–100 score and the reasons. If either source is down, the lookup still works, and the page says which signal is missing.
 
 Results are cached in memory for 10 minutes. If CIRCL is down after that, the API serves the last good copy marked `stale: true` instead of failing; with nothing cached, it returns `502`.
 
 ## Engineering notes
 
 - **Vendor resolution is generic.** No vendor needs special-case code: any vendor CIRCL knows about works.
+- **Missing data is never an all-clear.** An empty KEV file is treated as an error, and a source that's down is reported in the response (`exploit_data`) and on the page, so "nothing exploited" always means the catalog was checked.
+- **Exports are safe to open.** CVE descriptions are third-party text, so the CSV export neutralizes cells a spreadsheet would run as formulas.
 - **Errors are honest.** An unknown vendor is a `404`, CIRCL being down is a `502` (or stale data), and invalid input is a `422`. The API never passes off sample data as live.
 - **The API contract is typed end to end.** Every route declares a Pydantic response model, so the OpenAPI schema is exact. The frontend's types are generated from that schema, and CI fails if the schema or the generated types fall out of date.
 - **Requests are traceable.** Every response carries an `X-Request-ID`, every log line is JSON tagged with that ID, and a `Server-Timing` header shows the total time and the time spent waiting on CIRCL in the browser's network panel.
@@ -68,7 +88,7 @@ These are known gaps, and each one is scheduled in the [roadmap](docs/PLAN.md):
 | Limitation | Planned fix |
 |---|---|
 | The cache lives in each serverless instance, so a cold instance refetches from CIRCL. | A shared Redis cache with request coalescing (PR 3) |
-| CVEs are ranked by CVSS severity only. | Priority from CISA KEV and FIRST EPSS exploitation data (PR 4) |
+| The watchlist is stored in the browser, so it doesn't follow you to another device (the share link does). | Not planned; it would need accounts |
 | CVEs don't have pages of their own. | A CVE detail drawer with its own URL (PR 5) |
 | Each product shows at most 10 CVEs. | Pagination (PR 3) |
 
@@ -80,10 +100,10 @@ These are known gaps, and each one is scheduled in the [roadmap](docs/PLAN.md):
 - [x] **1. Backend foundation:** modular FastAPI app, async HTTP, Pydantic models, honest errors, structured logging
 - [ ] **2. Frontend foundation:** React Router, TanStack Query, generated API types, app shell, light/dark themes
 - [ ] **3. Data layer:** Postgres (Neon), Redis (Upstash), stale-if-error caching, rate limits
-- [ ] **4. Risk prioritization:** CISA KEV and FIRST EPSS enrichment, P1–P4 priority, filters, CSV export
+- [x] **4. Risk prioritization:** CISA KEV and FIRST EPSS enrichment, P1–P4 priority, filters, CSV export (without the daily database sync, which needs PR 3)
 - [ ] **5. CVE inspector:** detail drawer, CVSS vector breakdown, 30-day EPSS sparkline
 - [ ] **6. AI explainer:** plain-English CVE summaries and remediation steps from Claude, cached once per CVE
-- [ ] **7. Overview and watchlist:** recent KEV additions, vendor leaderboard, shareable watchlists
+- [ ] **7. Overview and watchlist:** shareable watchlists (done), recent KEV additions, vendor leaderboard
 - [ ] **8. Showcase polish:** Playwright and accessibility tests, security headers, analytics
 
 ## Tech stack
@@ -92,7 +112,7 @@ These are known gaps, and each one is scheduled in the [roadmap](docs/PLAN.md):
 |---|---|
 | Frontend | React 19, TypeScript, Vite 8, React Router, TanStack Query, Tailwind CSS v4, self-hosted Inter and JetBrains Mono |
 | Backend | Python 3.11+, FastAPI, Pydantic and pydantic-settings, httpx, Uvicorn |
-| Data | CIRCL Vulnerability-Lookup API (CVE JSON 5 records) |
+| Data | CIRCL Vulnerability-Lookup API (CVE JSON 5 records), CISA KEV, FIRST EPSS |
 | Hosting | Vercel: a static frontend plus a Python serverless function, both deployed from `main` |
 | Quality | ruff, mypy (strict), pytest and respx; ESLint, Prettier, Vitest, Testing Library and MSW; GitHub Actions CI and Dependabot |
 
