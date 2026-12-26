@@ -6,7 +6,7 @@ It combines three public sources: CVE records from CIRCL's [Vulnerability-Lookup
 
 **[Live demo](https://spectra-frontend-theta.vercel.app)** · **[API docs](https://cve-backend.vercel.app/docs)** · **[Roadmap](docs/PLAN.md)**
 
-![Spectra dashboard showing Palo Alto Networks products and their CVEs](docs/screenshots/dashboard.png)
+![Spectra's watchlist: Palo Alto Networks, Fortinet and VMware CVEs merged into one patch queue, with the ones attackers are exploiting at the top](docs/screenshots/dashboard.png)
 
 ## Why I built this
 
